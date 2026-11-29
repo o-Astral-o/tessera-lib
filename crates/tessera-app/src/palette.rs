@@ -146,6 +146,8 @@ pub const ASSET_TYPE_ANIMATION: Rgba = from_rgb8(0xDB, 0x50, 0x4A);
 pub const ASSET_TYPE_SOUND: Rgba = from_rgb8(0xD8, 0x1E, 0x5B);
 /// Asset type raw file color.
 pub const ASSET_TYPE_RAW_FILE: Rgba = from_rgb8(0xFF, 0xFF, 0x00);
+/// Asset type video color.
+pub const ASSET_TYPE_VIDEO: Rgba = from_rgb8(0xFF, 0xA0, 0x00);
 /// Asset type map color.
 pub const ASSET_TYPE_MAP: Rgba = from_rgb8(0xB0, 0x00, 0xB5);
 pub const ASSET_TYPE_WORLD: Rgba = from_rgb8(0x7D, 0x5C, 0xFF);
