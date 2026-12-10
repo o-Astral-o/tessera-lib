@@ -276,6 +276,10 @@ pub(crate) struct PreviewPane {
     title_width: Pixels,
     /// Steps animation playback while an animation is loaded.
     animation_tick: Option<gpui::Task<()>>,
+    /// The items of a list preview. Empty for a single preview.
+    list_items: Vec<AssetPreview>,
+    /// Which list item is showing.
+    list_index: usize,
     #[allow(dead_code)]
     subscriptions: Vec<gpui::Subscription>,
 }
@@ -344,6 +348,8 @@ impl PreviewPane {
             last_bound_model: None,
             title_width: px(0.0),
             animation_tick: None,
+            list_items: Vec::new(),
+            list_index: 0,
             subscriptions,
         }
     }
@@ -406,6 +412,33 @@ impl PreviewPane {
 
     /// Sets the preview content from an asset preview response.
     pub(crate) fn set_preview(&mut self, asset: AssetPreview, cx: &mut Context<Self>) {
+        self.list_items.clear();
+        self.list_index = 0;
+
+        match asset {
+            AssetPreview::List(items) if !items.is_empty() => {
+                self.list_items = items;
+                let first = self.list_items[0].clone();
+                self.apply_preview(first, cx);
+            }
+            AssetPreview::List(_) => self.apply_preview(AssetPreview::NotSupported, cx),
+            asset => self.apply_preview(asset, cx),
+        }
+    }
+
+    /// Moves `step` items through a list preview, wrapping at both ends.
+    fn show_list_item(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
+        let count = self.list_items.len();
+        self.stop_playback(cx);
+        self.list_index = (self.list_index as isize + step).rem_euclid(count as isize) as usize;
+        let item = self.list_items[self.list_index].clone();
+        self.apply_preview(item, cx);
+
+        true
+    }
+
+    /// Shows one non-list preview, replacing whatever was showing.
+    fn apply_preview(&mut self, asset: AssetPreview, cx: &mut Context<Self>) {
         self.loading = false;
         self.error = false;
         self.unsupported = false;
@@ -558,6 +591,12 @@ impl PreviewPane {
 
                 self.renderer
                     .set_preview_world(name, world, models, srgb, focus)
+            }
+            // set_preview unpacks lists; a list inside a list isn't supported.
+            AssetPreview::List(_) => {
+                self.renderer.clear_preview();
+                self.unsupported = true;
+                Ok(())
             }
         };
 
@@ -1026,6 +1065,14 @@ impl PreviewPane {
         }
 
         match key {
+            // Left and right move through a list preview (for example a DrawableDict's models).
+            // With no list, right falls back to the renderer's own cycle: the next image of a
+            // material preview, same as "n". The renderer has no "previous image", so left
+            // only acts on lists for now.
+            "left" | "right" if self.list_items.len() > 1 => {
+                return self.show_list_item(if key == "left" { -1 } else { 1 }, cx);
+            }
+            "right" => self.renderer.cycle_material(),
             "r" => self.renderer.reset_view(),
             "f" => self.renderer.focus(),
             "g" => self.renderer.toggle_grid(),
@@ -1782,6 +1829,12 @@ impl PreviewPane {
             self.name.clone()
         };
 
+        // "2 / 5" for a list preview, so it's clear there's more to cycle through
+        let position = match self.list_items.len() {
+            0 | 1 => String::new(),
+            count => format!("{} / {count}", self.list_index + 1),
+        };
+
         let detail = if self.error {
             String::from("(Error)")
         } else if self.unsupported {
@@ -1800,6 +1853,12 @@ impl PreviewPane {
                     .map(|player| format!("{} Ch, {}", player.channels(), player.sample_rate()))
                     .unwrap_or_default(),
             }
+        };
+
+        let detail = match (detail.is_empty(), position.is_empty()) {
+            (_, true) => detail,
+            (true, false) => position,
+            (false, false) => format!("{detail}  {position}"),
         };
 
         h_flex()

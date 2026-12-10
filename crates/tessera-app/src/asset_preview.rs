@@ -53,4 +53,7 @@ pub enum AssetPreview {
     AnimationUnbound(String, Option<Animation>),
     /// An animation decoded for an explicitly selected model and its skeleton.
     AnimationWithModel(String, Animation, Arc<AnimationModel>),
+    /// Several previews under one asset (for example every drawable in a dictionary). The pane
+    /// shows the first and cycles through them with left and right. Lists don't nest.
+    List(Vec<AssetPreview>),
 }
