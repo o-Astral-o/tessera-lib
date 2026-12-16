@@ -68,6 +68,7 @@ use crate::update::UpdateError;
 use crate::update::UpdateInfo;
 use crate::update::UpdateKind;
 use crate::update::UpdateOutcome;
+use crate::update::HashDbRepository;
 use crate::update::UpdateRepository;
 
 /// The maximum number of assets before search isn't realtime.
@@ -219,10 +220,14 @@ impl TesseraApp {
         });
 
         // Check for updates once per launch, when the app has somewhere to update from.
-        if let Some(repository) = state.updates
-            && !cfg!(debug_assertions)
-        {
-            Self::spawn_update_check(repository, state.version, update_tx.clone(), false);
+        if (state.updates.is_some() || state.hash_db.is_some()) && !cfg!(debug_assertions) {
+            Self::spawn_update_check(
+                state.updates,
+                state.hash_db,
+                state.version,
+                update_tx.clone(),
+                false,
+            );
         }
 
         let display_icon = state
@@ -1072,7 +1077,8 @@ impl TesseraApp {
 
     /// Checks the configured app release channel on a background thread.
     fn spawn_update_check(
-        repository: UpdateRepository,
+        repository: Option<UpdateRepository>,
+        hash_db: Option<HashDbRepository>,
         version: &'static str,
         tx: mpsc::Sender<UpdateEvent>,
         manual: bool,
@@ -1081,7 +1087,16 @@ impl TesseraApp {
             let proxy = update::read_github_proxy_config();
             let mut found = false;
 
-            if let Some(info) = update::check_app_update(&proxy, repository, version) {
+            if let Some(repository) = repository
+                && let Some(info) = update::check_app_update(&proxy, repository, version)
+            {
+                found = true;
+                let _ = tx.send(UpdateEvent::Available(info));
+            }
+
+            if let Some(hash_db) = hash_db
+                && let Some(info) = update::check_hash_db_update(&proxy, hash_db)
+            {
                 found = true;
                 let _ = tx.send(UpdateEvent::Available(info));
             }
@@ -1094,9 +1109,9 @@ impl TesseraApp {
 
     /// Manually checks for updates, from the about settings page.
     pub(crate) fn on_check_for_updates(&mut self, cx: &mut Context<Self>) {
-        let Some(repository) = self.state.updates else {
+        if self.state.updates.is_none() && self.state.hash_db.is_none() {
             return;
-        };
+        }
 
         if self.state.checking_updates
             || self.state.pending_update.is_some()
@@ -1107,7 +1122,13 @@ impl TesseraApp {
 
         self.state.checking_updates = true;
 
-        Self::spawn_update_check(repository, self.state.version, self.update_tx.clone(), true);
+        Self::spawn_update_check(
+            self.state.updates,
+            self.state.hash_db,
+            self.state.version,
+            self.update_tx.clone(),
+            true,
+        );
 
         cx.notify();
     }
@@ -1137,6 +1158,9 @@ impl TesseraApp {
                 let label = match info.kind {
                     UpdateKind::App => {
                         format!("{} {}", title_case(self.state.name), info.remote_version)
+                    }
+                    UpdateKind::HashDb => {
+                        format!("Hash package {}", info.remote_version)
                     }
                 };
 
@@ -1171,6 +1195,17 @@ impl TesseraApp {
                     // App updates restart the process and won't reach here.
                     Ok(UpdateOutcome::AppInstalled) => {
                         self.state.active_download = None;
+                    }
+                    // Hash package updates are data only, so the app stays running and the
+                    // new names apply the next time a game is loaded.
+                    Ok(UpdateOutcome::HashDbInstalled) => {
+                        self.state.active_download = None;
+                        window.push_notification(
+                            Notification::success(
+                                "Hash package updated. Reload a game to use the new names.",
+                            ),
+                            cx,
+                        );
                     }
                     Err(error) => {
                         // Keep the download around so it can be retried.
@@ -1243,6 +1278,13 @@ impl TesseraApp {
                     title_case(self.state.name),
                     info.remote_version,
                     info.local_version
+                ),
+            ),
+            UpdateKind::HashDb => (
+                "Hash Package Update",
+                format!(
+                    "Hash package {} is available (you have {}). Asset names update the next time a game is loaded.",
+                    info.remote_version, info.local_version
                 ),
             ),
         };

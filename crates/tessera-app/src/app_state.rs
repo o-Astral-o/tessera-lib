@@ -27,6 +27,7 @@ use crate::panic_hook;
 use crate::system;
 use crate::theme;
 use crate::update::UpdateInfo;
+use crate::update::HashDbRepository;
 use crate::update::UpdateRepository;
 use porter_utils::AtomicCancel;
 
@@ -68,6 +69,8 @@ pub struct AppState {
     pub(crate) description: &'static str,
     /// The GitHub repository whose releases the app updates from, when updates are enabled.
     pub(crate) updates: Option<UpdateRepository>,
+    /// The GitHub repository holding the hash name database package, when enabled.
+    pub(crate) hash_db: Option<HashDbRepository>,
     pub(crate) file_filters: Vec<(&'static str, Vec<&'static str>)>,
     pub(crate) files_dropped: Vec<PathBuf>,
     pub(crate) asset_columns: Vec<AssetColumn>,
@@ -112,6 +115,7 @@ impl AppState {
             version: "<unset>",
             description: "<unset>",
             updates: None,
+            hash_db: None,
             file_filters: Vec::new(),
             files_dropped: Vec::new(),
             asset_columns: Vec::new(),
@@ -168,6 +172,29 @@ impl AppState {
             owner,
             repository,
             archive,
+        });
+        self
+    }
+
+    /// Configures the repository, release archive and target directory used for hash name
+    /// database updates.
+    ///
+    /// This is checked alongside [`AppState::updates`], but installs into `directory` and leaves
+    /// the running app in place, so either can be configured without the other. Leaving it unset
+    /// disables the hash package check, so an app that ships its own names is not offered a
+    /// package it does not use.
+    pub const fn hash_db(
+        mut self,
+        owner: &'static str,
+        repository: &'static str,
+        archive: &'static str,
+        directory: &'static str,
+    ) -> Self {
+        self.hash_db = Some(HashDbRepository {
+            owner,
+            repository,
+            archive,
+            directory,
         });
         self
     }

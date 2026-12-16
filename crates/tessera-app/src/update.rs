@@ -80,6 +80,7 @@ struct GitHubAsset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateKind {
     App,
+    HashDb,
 }
 
 /// A GitHub repository whose releases an app updates from.
@@ -90,6 +91,25 @@ pub struct UpdateRepository {
     pub archive: &'static str,
 }
 
+/// A GitHub repository whose releases hold the hash name database package.
+///
+/// This is separate from [`UpdateRepository`] because the package is data rather than a new
+/// executable: it is extracted into [`HashDbRepository::directory`] and the app keeps running.
+#[derive(Debug, Clone, Copy)]
+pub struct HashDbRepository {
+    pub owner: &'static str,
+    pub repository: &'static str,
+    pub archive: &'static str,
+    /// Directory the archive is extracted into, relative to the working directory.
+    pub directory: &'static str,
+}
+
+/// File inside [`HashDbRepository::directory`] recording the installed release tag.
+///
+/// The name matches the one other tools using this package write, so an existing hash package
+/// directory is recognised rather than re-downloaded.
+const HASH_DB_VERSION_CACHE: &str = "commit_cache.dat";
+
 /// Information about an available update.
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
@@ -97,12 +117,16 @@ pub struct UpdateInfo {
     pub remote_version: String,
     pub local_version: String,
     pub asset_url: String,
+    /// Where a [`UpdateKind::HashDb`] archive is extracted. Always `None` for app updates,
+    /// which replace the running executable instead.
+    pub install_directory: Option<&'static str>,
 }
 
 /// Outcome of a successful update.
 #[derive(Debug, Clone, Copy)]
 pub enum UpdateOutcome {
     AppInstalled,
+    HashDbInstalled,
 }
 
 /// Restart the current program with the same arguments.
@@ -292,6 +316,48 @@ pub fn check_app_update(
         remote_version: release.tag_name,
         local_version: local_version.to_string(),
         asset_url: get_proxied_asset_url(&asset, proxy_cfg).into_owned(),
+        install_directory: None,
+    })
+}
+
+/// Checks the releases of `repository` for a newer hash name database package.
+/// Returns `Some(UpdateInfo)` if an update is available and the asset was found.
+///
+/// The installed version is read from the version cache inside the package directory. A missing
+/// or unreadable cache counts as nothing installed, so a first run offers the package.
+pub fn check_hash_db_update(
+    proxy_cfg: &GitHubProxyConfig,
+    repository: HashDbRepository,
+) -> Option<UpdateInfo> {
+    let version_cache = Path::new(repository.directory).join(HASH_DB_VERSION_CACHE);
+
+    let local_version = std::fs::read_to_string(&version_cache)
+        .map(|version| version.trim().to_string())
+        .unwrap_or_else(|_| String::from("0.0.0"));
+
+    let release = fetch_latest_release(repository.owner, repository.repository, proxy_cfg)?;
+
+    if !is_newer_version(&release.tag_name, &local_version) {
+        return None;
+    }
+
+    let asset = match find_asset_by_name(&release.assets, repository.archive) {
+        Some(asset) => asset,
+        None => {
+            println!(
+                "[Update] Could not find '{}' in release",
+                repository.archive
+            );
+            return None;
+        }
+    };
+
+    Some(UpdateInfo {
+        kind: UpdateKind::HashDb,
+        remote_version: release.tag_name,
+        local_version,
+        asset_url: get_proxied_asset_url(&asset, proxy_cfg).into_owned(),
+        install_directory: Some(repository.directory),
     })
 }
 
@@ -397,7 +463,38 @@ where
             install_app(bytes)?;
             Ok(UpdateOutcome::AppInstalled)
         }
+        UpdateKind::HashDb => {
+            let directory = info.install_directory.ok_or_else(|| {
+                UpdateError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "hash package update has no install directory",
+                ))
+            })?;
+
+            install_hash_db(bytes, directory, &info.remote_version)?;
+
+            Ok(UpdateOutcome::HashDbInstalled)
+        }
     }
+}
+
+/// Extracts the hash package into `directory`, then records the installed release tag.
+///
+/// The version cache is written only once extraction succeeds, so a failed or partial download
+/// is retried on the next check rather than being recorded as installed.
+fn install_hash_db(
+    bytes: Vec<u8>,
+    directory: &str,
+    remote_version: &str,
+) -> Result<(), UpdateError> {
+    let target = Path::new(directory);
+    let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+
+    std::fs::create_dir_all(target)?;
+    archive.extract(target)?;
+    std::fs::write(target.join(HASH_DB_VERSION_CACHE), remote_version)?;
+
+    Ok(())
 }
 
 /// Extracts the new executable from the downloaded zip, replaces self, and restarts.

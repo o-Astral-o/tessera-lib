@@ -893,10 +893,22 @@ impl TesseraApp {
         about.icon = Some(IconName::Info);
         about.resettable = false;
 
-        if self.state.updates.is_some() {
+        if self.state.updates.is_some() || self.state.hash_db.is_some() {
+            // Name only what is actually configured, so an app without a hash package is not
+            // told the check looks for one. The `_` arm is the app-only case; the group is
+            // not rendered at all when neither is configured.
+            let description = match (
+                self.state.updates.is_some(),
+                self.state.hash_db.is_some(),
+            ) {
+                (true, true) => "Check for a newer app version and hash name package.",
+                (false, true) => "Check for a newer hash name package.",
+                _ => "Check for a newer app version.",
+            };
+
             about = about.group(Group::new("Updates").item(Item::row(
                 "Check for updates",
-                "Check the configured repository for a newer app version.",
+                description,
                 Field::CheckUpdates,
             )));
         }
